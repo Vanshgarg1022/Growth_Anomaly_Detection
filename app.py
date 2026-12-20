@@ -60,8 +60,12 @@ def peek_next_patient_code(session) -> str:
 
 def get_and_increment_patient_code(session) -> str:
     """Increments last_number in patient_code_sequence atomically upon form submission."""
+    is_sqlite = session.bind.dialect.name == "sqlite"
     try:
-        sql_select = text("SELECT last_number FROM patient_code_sequence WHERE sequence_id = 1 FOR UPDATE")
+        if is_sqlite:
+            sql_select = text("SELECT last_number FROM patient_code_sequence WHERE sequence_id = 1")
+        else:
+            sql_select = text("SELECT last_number FROM patient_code_sequence WHERE sequence_id = 1 FOR UPDATE")
         last_num = session.execute(sql_select).scalar()
 
         if last_num is not None:
@@ -71,19 +75,28 @@ def get_and_increment_patient_code(session) -> str:
                 {"n": next_num}
             )
         else:
-            # Seed sequence if row is missing
             next_num = 1
-            session.execute(
-                text("INSERT INTO patient_code_sequence (sequence_id, last_number) VALUES (1, 1) "
-                     "ON DUPLICATE KEY UPDATE last_number = VALUES(last_number)")
-            )
+            if is_sqlite:
+                session.execute(
+                    text("INSERT OR REPLACE INTO patient_code_sequence (sequence_id, last_number) VALUES (1, 1)")
+                )
+            else:
+                session.execute(
+                    text("INSERT INTO patient_code_sequence (sequence_id, last_number) VALUES (1, 1) "
+                         "ON DUPLICATE KEY UPDATE last_number = VALUES(last_number)")
+                )
         return f"A-{next_num:04d}"
-    except Exception as e:
-        # Fallback query based on existing A- codes
-        sql_fallback = text("""
-            SELECT COALESCE(MAX(CAST(SUBSTRING(patient_code, 3) AS UNSIGNED)), 0) + 1 
-            FROM patients WHERE patient_code LIKE 'A-%'
-        """)
+    except Exception:
+        if is_sqlite:
+            sql_fallback = text("""
+                SELECT COALESCE(MAX(CAST(SUBSTR(patient_code, 3) AS INTEGER)), 0) + 1
+                FROM patients WHERE patient_code LIKE 'A-%'
+            """)
+        else:
+            sql_fallback = text("""
+                SELECT COALESCE(MAX(CAST(SUBSTRING(patient_code, 3) AS UNSIGNED)), 0) + 1
+                FROM patients WHERE patient_code LIKE 'A-%'
+            """)
         next_num = session.execute(sql_fallback).scalar() or 1
         return f"A-{next_num:04d}"
 
@@ -172,7 +185,7 @@ def validate_inputs(patient_code, dob, visit_date, weight, height, head_circ, me
 
 # Session state initialization
 if "selected_code" not in st.session_state:
-    st.session_state.selected_code = "S-0001"
+    st.session_state.selected_code = "D-0001"
 
 ui.hero()
 
@@ -343,12 +356,19 @@ with tab_entry:
                     else:
                         final_patient_code = patient_code_input.strip()
 
-                    # Save patient row
-                    sql_p = text("""
-                        INSERT INTO patients (patient_code, date_of_birth, sex)
-                        VALUES (:c, :d, :s)
-                        ON DUPLICATE KEY UPDATE date_of_birth=VALUES(date_of_birth)
-                    """)
+                    # Save patient row (MySQL & SQLite compatible)
+                    if session.bind.dialect.name == "sqlite":
+                        sql_p = text("""
+                            INSERT INTO patients (patient_code, date_of_birth, sex)
+                            VALUES (:c, :d, :s)
+                            ON CONFLICT(patient_code) DO UPDATE SET date_of_birth=excluded.date_of_birth
+                        """)
+                    else:
+                        sql_p = text("""
+                            INSERT INTO patients (patient_code, date_of_birth, sex)
+                            VALUES (:c, :d, :s)
+                            ON DUPLICATE KEY UPDATE date_of_birth=VALUES(date_of_birth)
+                        """)
                     session.execute(sql_p, {"c": final_patient_code, "d": dob, "s": gender})
                     
                     # Fetch patient_id
