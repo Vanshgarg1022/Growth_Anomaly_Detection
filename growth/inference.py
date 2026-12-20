@@ -130,20 +130,11 @@ def analyze_patient_trajectory(patient_code: str, session) -> dict:
 
 
 def save_analysis_result(result: dict, session):
-    """Persist the outcome into analysis_results (see sql/analysis_results.sql). Needs the model score."""
+    """Persist the outcome into analysis_results (MySQL & SQLite compatible). Needs the model score."""
     if result.get("n_visits", 0) < MIN_VISITS or result.get("rf_prob") is None:
         return
-    sql = text("""
-        INSERT INTO analysis_results
-            (patient_id, visit_id, method, model_version, risk_status, score, n_valid_visits, explanation)
-        VALUES (:pid, :vid, 'random_forest', :ver, :status, :score, :n_vis, :exp)
-        ON DUPLICATE KEY UPDATE
-            risk_status = VALUES(risk_status),
-            score = VALUES(score),
-            n_valid_visits = VALUES(n_valid_visits),
-            explanation = VALUES(explanation)
-    """)
-    session.execute(sql, {
+
+    params = {
         "pid": result["patient_id"],
         "vid": result["visit_id"],
         "ver": result.get("model_version", "rf_v2"),
@@ -157,5 +148,42 @@ def save_analysis_result(result: dict, session):
             "model_status": result.get("model_status"),
             "alert_source": result.get("alert_source"),
         }),
-    })
+    }
+
+    if session.bind.dialect.name == "sqlite":
+        existing = session.execute(
+            text("SELECT result_id FROM analysis_results WHERE patient_id = :pid AND visit_id = :vid AND method = 'random_forest'"),
+            {"pid": params["pid"], "vid": params["vid"]},
+        ).scalar()
+        if existing is not None:
+            session.execute(
+                text("""
+                    UPDATE analysis_results
+                    SET risk_status = :status, score = :score, n_valid_visits = :n_vis, explanation = :exp
+                    WHERE result_id = :rid
+                """),
+                {**params, "rid": existing},
+            )
+        else:
+            session.execute(
+                text("""
+                    INSERT INTO analysis_results
+                        (patient_id, visit_id, method, model_version, risk_status, score, n_valid_visits, explanation)
+                    VALUES (:pid, :vid, 'random_forest', :ver, :status, :score, :n_vis, :exp)
+                """),
+                params,
+            )
+    else:
+        sql = text("""
+            INSERT INTO analysis_results
+                (patient_id, visit_id, method, model_version, risk_status, score, n_valid_visits, explanation)
+            VALUES (:pid, :vid, 'random_forest', :ver, :status, :score, :n_vis, :exp)
+            ON DUPLICATE KEY UPDATE
+                risk_status = VALUES(risk_status),
+                score = VALUES(score),
+                n_valid_visits = VALUES(n_valid_visits),
+                explanation = VALUES(explanation)
+        """)
+        session.execute(sql, params)
+
     session.commit()
