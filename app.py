@@ -20,7 +20,7 @@ from growth.validation import validate_who_measurement_limits
 from growth import ui
 import who_zscore as who
 
-st.set_page_config(page_title="Paediatric Growth Anomaly System", page_icon="👶", layout="wide")
+st.set_page_config(page_title="PediaTrace", page_icon="👶", layout="wide")
 
 ui.inject_css()
 
